@@ -6,7 +6,8 @@ derle   : Sonnet (no tools) extracts claims with verbatim quotes from queued dai
           script drops claims whose quotes are not in the entries (logged to durum/reddedilen.md);
           Sonnet (Read/Write/Edit/Glob/Grep only, no Bash) files only the verified claims
           into 20-Bilgi / 30-Kaynaklar pages, index, log, Konular and Cekirdek.
-yedek   : at every session start (beyin.py): mask secrets, commit and push the vault.
+yedek   : at every session start (beyin.py, esitle.py): mask secrets, commit and sync the vault.
+          All vault git sync goes through sync() under the Lock; nothing else pulls or pushes.
 
 Both run through `claude -p --safe-mode`, so they use the user's own subscription and
 load no CLAUDE.md, hooks or skills (which also prevents hook recursion).
@@ -73,6 +74,7 @@ def log(message):
 
 
 def remind(message):
+    STATE.mkdir(parents=True, exist_ok=True)
     with REMINDER.open("a", encoding="utf-8") as f:
         f.write(message.strip() + "\n")
 
@@ -107,6 +109,18 @@ class LockTimeout(RuntimeError):
     pass
 
 
+LOCK_STALE = 1800  # seconds: summary 300 + extract 300 + file 900 s
+
+
+def lock_busy():
+    """A worker holds the lock now. A stale lock (a worker killed by shutdown or sleep) does not
+    count, or session-start backups would skip until the next summary (seen 2026-10-15)."""
+    try:
+        return time.time() - LOCK.stat().st_mtime < LOCK_STALE
+    except OSError:
+        return False
+
+
 class Lock:
     """Cross-process lock via exclusive file creation; a stale lock (>30 min) is taken over."""
 
@@ -121,7 +135,7 @@ class Lock:
                 return self
             except FileExistsError:
                 try:
-                    if time.time() - LOCK.stat().st_mtime > 1800:  # summary 300 + extract 300 + file 900 s
+                    if time.time() - LOCK.stat().st_mtime > LOCK_STALE:
                         LOCK.unlink(missing_ok=True)
                         continue
                 except OSError:
@@ -551,7 +565,6 @@ def git_snapshot(message):
     if not (AUTO_COMMIT and git and (VAULT / ".git").exists()):
         return
     run = lambda *a: subprocess.run([git, *a], cwd=VAULT, capture_output=True, text=True, creationflags=NO_WINDOW)
-    copy_project_sessions()
     mask_changed_notes(git)
     run("add", "-A")
     result = run("commit", "-q", "-m", message)
@@ -559,39 +572,149 @@ def git_snapshot(message):
         log(f"git commit başarısız: {result.stderr.strip()[:200]}")
 
 
-def pull():
-    """Bring in what the user's other computer pushed. On a conflict, abort and raise: a half-done
-    rebase must never be left in the vault."""
+def git_runner():
+    """A git command runner for syncing with GitHub, or None when syncing is off."""
     git = shutil.which("git")
     if not (AUTO_COMMIT and AUTO_PUSH and git and (VAULT / ".git").exists()):
-        return
-    run = lambda *a: subprocess.run([git, *a], cwd=VAULT, capture_output=True, text=True, creationflags=NO_WINDOW)
-    result = run("pull", "--rebase", "--autostash", "-q")
-    if result.returncode != 0:
-        run("rebase", "--abort")
-        raise RuntimeError(f"git pull başarısız (diğer bilgisayarla çakışma olabilir): {result.stderr.strip()[:200]}")
+        return None
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    return lambda *a: subprocess.run([git, *a], cwd=VAULT, capture_output=True, text=True, encoding="utf-8",
+                                     errors="replace", env=env, creationflags=NO_WINDOW)  # notes are utf-8
 
 
-def push():
-    git = shutil.which("git")
-    if not (AUTO_COMMIT and AUTO_PUSH and git and (VAULT / ".git").exists()):
-        return
-    run = lambda *a: subprocess.run([git, *a], cwd=VAULT, capture_output=True, text=True, creationflags=NO_WINDOW)
-    pull()  # so this push never gets rejected as behind
-    ahead = run("rev-list", "--count", "@{u}..HEAD").stdout.strip()
-    if ahead in ("", "0"):
-        return
-    result = run("push", "-q")
-    if result.returncode != 0:
-        raise RuntimeError(f"git push başarısız: {result.stderr.strip()[:200]}")
-    log(f"yedek: {ahead} commit GitHub'a gönderildi")
+def fetch(run):
+    """Fetch only; rebase/merge then target @{u}, never FETCH_HEAD. Two fetches at once (another
+    session's hook) can leave two branches in FETCH_HEAD and break `git pull` with "Cannot rebase
+    onto multiple branches" (2026-10-15). A concurrent fetch can still lose the ref lock, so retry."""
+    for attempt in range(3):
+        result = run("fetch", "-q")
+        if result.returncode == 0:
+            return
+        time.sleep(2)
+    raise RuntimeError(f"git fetch başarısız (ağ?): {result.stderr.strip()[:200]}")
 
 
-def backup():
-    """Session start: commit whatever changed in the vault, including pages written by other
-    project sessions through the bridge, and push."""
-    git_snapshot(f"beyin: vault yedeği (oturum başı) {dt.datetime.now():%Y-%m-%d %H:%M}")
-    push()
+def rebase(run):
+    """Put this computer's commits on top of what the other computer pushed. On a conflict, abort
+    and raise: a half-done rebase must never be left in the vault."""
+    result = run("rebase", "--autostash", "-q", "@{u}")
+    try:
+        for _ in range(20):  # one round per conflicting commit
+            if result.returncode == 0:
+                return
+            if not resolve_conflicts(run):
+                break
+            result = run("-c", "core.editor=true", "rebase", "--continue")
+    except Exception as exc:
+        result.stderr = str(exc)
+    run("rebase", "--abort")
+    raise RuntimeError(f"git rebase başarısız (diğer bilgisayarla çakışma olabilir): {result.stderr.strip()[:200]}")
+
+
+DATE = re.compile(r"^guncelleme:.*$", re.M)
+
+
+def merge_note(run, base, theirs, mine):
+    """Line-level union of both sides (the other computer's lines first, then this one's): vault
+    notes are mostly appended to, so nothing is lost. The frontmatter date takes the newer value
+    in all three versions first, so it never conflicts or gets duplicated."""
+    dates = DATE.findall(theirs) + DATE.findall(mine)
+    if dates:
+        base, theirs, mine = (DATE.sub(max(dates), t, count=1) for t in (base, theirs, mine))
+    STATE.mkdir(parents=True, exist_ok=True)
+    files = [STATE / f"birlestir-{name}.md" for name in ("theirs", "base", "mine")]
+    for path, text in zip(files, (theirs, base, mine)):
+        path.write_text(text, encoding="utf-8", newline="")
+    try:
+        return run("merge-file", "-p", "--union", *map(str, files)).stdout
+    finally:
+        for path in files:
+            path.unlink(missing_ok=True)
+
+
+def resolve_conflicts(run):
+    """Resolve a rebase stop without the user, so the two computers never stay out of sync:
+    a project session copy keeps its longer snapshot, a note keeps both sides (merge_note).
+    Anything else (deleted on one side, a non-note file) stays for the user: returns False."""
+    sessions = PROJECT_BACKUP.relative_to(VAULT).as_posix() + "/"
+    paths = [p for p in run("diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0") if p]
+    if not paths or any(not (p.startswith(sessions) or p.endswith(".md")) for p in paths):
+        return False
+    for path in paths:
+        sides = [run("show", f":{stage}:{path}") for stage in (2, 3)]
+        if any(s.returncode != 0 for s in sides):  # deleted on one side
+            return False
+        if path.startswith(sessions):
+            merged = max((s.stdout for s in sides), key=len)
+        else:
+            base = run("show", f":1:{path}")  # missing when both sides added the file
+            merged = merge_note(run, base.stdout if base.returncode == 0 else "", sides[0].stdout, sides[1].stdout)
+            if not merged.strip():
+                return False
+            remind(f"Vault çakışması otomatik birleştirildi, iki tarafın satırları da tutuldu: {path}. "
+                   "Kullanıcıya söyle, tekrar eden satır varsa temizle.")
+        (VAULT / path).write_text(merged, encoding="utf-8")
+        run("add", "--", path)
+    log(f"çakışma otomatik çözüldü: {', '.join(paths)}")
+    return True
+
+
+HOOKS = ".claude/hooks"
+LAST_SYNC = STATE / "son_senkron.txt"
+SYNC_PAUSE = 120  # seconds: sessions opened back to back share one session-start sync
+
+
+def refresh_hooks(run):
+    """A computer returning after a while should sync with the current code, which may resolve
+    conflicts the old code can't: take the upstream hook scripts unless this computer has its own
+    hook edits. Returns True when they changed (moved here from esitle.py, 2026-10-15)."""
+    if os.environ.get("BEYIN_HOOK_YENILENDI"):
+        return False
+    if run("diff", "--quiet", "HEAD", "@{u}", "--", HOOKS).returncode == 0:
+        return False
+    if run("status", "--porcelain", "--", HOOKS).stdout.strip() or run("log", "--oneline", "@{u}..HEAD", "--", HOOKS).stdout.strip():
+        return False  # never overwrite hook edits made on this computer
+    return run("checkout", "@{u}", "--", HOOKS).returncode == 0
+
+
+def sync(reason, send=True, refresh=False):
+    """The one place the vault's git meets GitHub; the caller holds the Lock. Commit, take what the
+    other computer pushed, then push. Returns True when refresh=True updated the hook scripts and
+    the caller should rerun with the new code instead."""
+    git_snapshot(f"beyin: {reason} {dt.datetime.now():%Y-%m-%d %H:%M}")
+    run = git_runner()
+    if not run:
+        return False
+    fetch(run)
+    if refresh and refresh_hooks(run):
+        return True
+    rebase(run)
+    # copy project sessions only after the rebase: a file the other computer already pushed is then
+    # newer here than its source and gets skipped instead of committed twice (2026-10-14)
+    copy_project_sessions()
+    git_snapshot(f"beyin: proje oturumları {dt.datetime.now():%Y-%m-%d %H:%M}")
+    if send:
+        ahead = run("rev-list", "--count", "@{u}..HEAD").stdout.strip()
+        if ahead not in ("", "0"):
+            result = run("push", "-q")
+            if result.returncode != 0:  # retry once: the other computer may have pushed in between
+                time.sleep(2)
+                fetch(run)
+                rebase(run)
+                result = run("push", "-q")
+            if result.returncode != 0:  # stderr was empty on 2026-10-17, so keep the exit code and stdout
+                detail = (result.stderr.strip() or result.stdout.strip() or "çıktı yok")[:200]
+                raise RuntimeError(f"git push başarısız (kod {result.returncode}): {detail}")
+            log(f"yedek: {ahead} commit GitHub'a gönderildi")
+        LAST_SYNC.write_text(str(time.time()), encoding="utf-8")
+    return False
+
+
+def recently_synced():
+    try:
+        return time.time() - float(LAST_SYNC.read_text(encoding="utf-8")) < SYNC_PAUSE
+    except (OSError, ValueError):
+        return False
 
 
 BATCH = STATE / "derleniyor.md"
@@ -634,10 +757,9 @@ def compile_queue():
     batch = BATCH
     QUEUE.replace(batch)
     try:
-        git_snapshot(f"beyin: vault yedeği (derleme öncesi) {dt.datetime.now():%Y-%m-%d %H:%M}")
         # compile on top of the other computer's pages, or both rewrite index/Konular from the same
         # base and the next push conflicts (2026-10-06)
-        pull()
+        sync("derleme öncesi", send=False)
         source = batch.read_text(encoding="utf-8")
         claims = parse_json(run_claude(personal(EXTRACT_PROMPT) + source, SONNET_MODEL, str(STATE), [], 300))
         kept, rejected = verify_claims(claims.get("iddialar") or [], source)
@@ -651,7 +773,6 @@ def compile_queue():
                                 ["Read", "Write", "Edit", "Glob", "Grep"], 900)
         LAST_COMPILE.write_text(str(time.time()), encoding="utf-8")
         batch.unlink(missing_ok=True)
-        git_snapshot(f"beyin: vault yedeği (derleme sonrası) {dt.datetime.now():%Y-%m-%d %H:%M}")
         log(f"derle: {len(kept)} iddia doğrulandı, {len(rejected)} reddedildi · "
             f"{answer.splitlines()[-1] if answer else 'tamam'}")
     except Exception:
@@ -660,7 +781,7 @@ def compile_queue():
         QUEUE.write_text(batch.read_text(encoding="utf-8") + pending, encoding="utf-8")
         batch.unlink(missing_ok=True)
         raise
-    push()  # outside the try: the batch is already filed, a failed push must not re-queue it
+    sync("derleme sonrası")  # outside the try: the batch is already filed, a failed push must not re-queue it
 
 
 # ---------- entry ----------
@@ -679,23 +800,30 @@ def main():
 
     if not SETTINGS.exists():  # not set up yet (e.g. a fresh template clone): never touch notes or git
         return
-    if args.komut == "yedek" and LOCK.exists():  # a summary/compile is running; it commits and pushes itself
+    # session start: a summary/compile running now commits and pushes itself
+    if args.komut == "yedek" and (lock_busy() or recently_synced()):
         return
+    rerun = False
     try:
         with Lock():
             recover_batch()
             run_pending()
             if args.komut == "yedek":
-                backup()
+                # another session-start sync may have finished while this one waited for the lock
+                if not recently_synced():
+                    rerun = sync("oturum başı", refresh=True)
             elif args.komut == "ozetle":
                 summarize(args.oturum, args.transkript, args.neden)
                 if should_compile():
                     compile_queue()
                 else:  # push the summary now so the other computer sees it on its next session start
-                    git_snapshot(f"beyin: vault yedeği (oturum sonu) {dt.datetime.now():%Y-%m-%d %H:%M}")
-                    push()
+                    sync("oturum sonu")
             elif args.zorla or should_compile():
                 compile_queue()
+        if rerun:
+            log("yedek: hook'lar GitHub'daki sürüme güncellendi, yeni kodla tekrar çalıştırılıyor")
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), "yedek"], cwd=VAULT,
+                           env={**os.environ, "BEYIN_HOOK_YENILENDI": "1"}, creationflags=NO_WINDOW)
     except LockTimeout:
         if args.komut == "ozetle":  # don't lose the session: park it for the next worker
             park(args.oturum, args.transkript, args.neden)

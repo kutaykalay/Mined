@@ -4,7 +4,7 @@ oturum-basi (SessionStart): injects rules, last-session card, active threads,
     knowledge index and the tail of today's/yesterday's daily note, each capped,
     plus any warnings left by the background worker.
     It first fast-forwards the vault to what another computer pushed, then starts
-    arka_plan.py yedek in the background (commit, pull --rebase, push).
+    arka_plan.py yedek in the background (commit, fetch + rebase, push).
 oturum-sonu (SessionEnd) / sikistirma (PreCompact): launch arka_plan.py detached,
     so Haiku summarizes the session (and Sonnet compiles when due) after Claude exits.
 """
@@ -97,19 +97,30 @@ def size_warnings():
 def quick_pull():
     """Fast-forward to what the other computer pushed before reading memory. Never merges or
     rebases here: on divergence, offline or a busy worker it skips, and the worker syncs later.
+    Takes the worker's lock (without waiting) so it never runs git alongside a sync, and merges
+    @{u} instead of `git pull`, which breaks when two fetches overlap (2026-10-15).
     Returns a warning when memory may be stale, so the skip is never silent."""
-    if LOCK.exists() or not (VAULT / ".git").exists():
+    if not (VAULT / ".git").exists():
         return None
-    git = lambda *a, t=8: subprocess.run(["git", *a], cwd=VAULT, capture_output=True, text=True, timeout=t,
+    try:
+        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+    except OSError:  # a worker is syncing; it brings the other computer's changes in itself
+        return None
+    git = lambda *a, t=5: subprocess.run(["git", *a], cwd=VAULT, capture_output=True, text=True, timeout=t,
                                         env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
-        result = git("pull", "--ff-only", "-q")
-        if result.returncode == 0:
+        if git("fetch", "-q", t=6).returncode != 0:
+            return "Vault diğer bilgisayardan çekilemedi (ağ?); hafıza eski olabilir."
+        if git("merge", "--ff-only", "-q", "@{u}", t=3).returncode == 0:
             return None
-        counts = git("rev-list", "--left-right", "--count", "HEAD...@{u}", t=3).stdout.split()
+        counts = git("rev-list", "--left-right", "--count", "HEAD...@{u}", t=2).stdout.split()
     except (OSError, subprocess.TimeoutExpired):
         return "Vault diğer bilgisayardan çekilemedi (zaman aşımı); hafıza eski olabilir."
+    finally:
+        LOCK.unlink(missing_ok=True)
     if len(counts) == 2 and counts[0] != "0" and counts[1] != "0":
         return (f"Vault diğer bilgisayarla ayrıştı ({counts[0]} yerel, {counts[1]} uzak commit); hafıza eski. "
                 "İki taraf birleştirilmeden senkron çalışmaz, kullanıcıya hemen söyle.")
