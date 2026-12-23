@@ -23,7 +23,7 @@ Check each item, gathering facts with Glob/Grep/Read:
 6. **Memory hygiene** (character counts):
    - `80-Hafiza/Son-Oturum.md` > 4000: the "Önceki Oturumlar" list is too long.
    - `80-Hafiza/Konular.md` > 8000, or threads marked Aktif with no update for 30+ days.
-   - `80-Hafiza/Kurallar.md` > 6000, or rules that conflict or repeat.
+   - `80-Hafiza/Kurallar.md` > 8000, or rules that conflict or repeat.
 7. **Contradictions:** statements in `20-Bilgi/` that conflict with a newer daily log or page.
 8. **Secrets:** anything that looks like a password, API key, token or card number (report the
    file and line only, never print the value).

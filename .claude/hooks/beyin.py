@@ -1,9 +1,10 @@
 """Second-brain hooks for this vault. Fast, stdlib only; heavy work goes to arka_plan.py.
 
-oturum-basi (SessionStart): injects rules, last-session card, active threads,
-    knowledge index and the tail of today's/yesterday's daily note, each capped,
-    plus any warnings left by the background worker.
-    It first fast-forwards the vault to what another computer pushed, then starts
+oturum-basi [kurallar|son|indeks] (SessionStart): injects memory in three parts, one hook each,
+    because Claude Code cuts any single hook output above 10,000 characters to a 2 KB preview:
+    kurallar = warnings + rules, son = last-session card + active threads + daily note tail,
+    indeks = knowledge index. The hooks run in parallel; son and indeks wait for the pull.
+    kurallar first fast-forwards the vault to what another computer pushed, then starts
     arka_plan.py yedek in the background (commit, fetch + rebase, push).
 oturum-sonu (SessionEnd) / sikistirma (PreCompact): launch arka_plan.py detached,
     so Haiku summarizes the session (and Sonnet compiles when due) after Claude exits.
@@ -13,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 VAULT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parents[2])
@@ -23,9 +25,9 @@ QUEUE = STATE / "derlenecek.md"
 LOCK = STATE / "kilit"
 WORKER = Path(__file__).resolve().parent / "arka_plan.py"
 SETTINGS = VAULT / ".claude" / "ayarlar.json"
-
-TOTAL_LIMIT = 16000
-SIZE_WARNINGS = {"Son-Oturum.md": 4000, "Konular.md": 8000, "Kurallar.md": 6000}
+PULLED = STATE / "cekildi"  # session id, written once the first part has pulled
+PART_LIMIT = 9500  # Claude Code keeps at most 10,000 characters per hook output
+SIZE_WARNINGS = {"Son-Oturum.md": 4000, "Konular.md": 8000, "Kurallar.md": 8000}
 DAYS = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
 
 
@@ -70,7 +72,7 @@ def rules():
     if lines and lines[0] == "---":  # drop frontmatter
         end = next((i for i, l in enumerate(lines[1:], 1) if l == "---"), 0)
         lines = lines[end + 1:]
-    return "\n".join(lines[:60]).strip()
+    return "\n".join(lines[:120]).strip()
 
 
 def daily_tail():
@@ -127,8 +129,31 @@ def quick_pull():
     return "Vault diğer bilgisayardan çekilemedi (ağ?); hafıza eski olabilir."
 
 
-def session_start(payload):
-    sync_warning = quick_pull()
+def emit(sections):
+    context = "\n\n".join(sections)
+    if len(context) > PART_LIMIT:
+        context = context[:PART_LIMIT] + f"\n[not: bu parça {PART_LIMIT} karakterde kırpıldı, beyin-bakim çalıştır]"
+    # ASCII-escaped JSON survives any console code page on Windows.
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+
+
+def wait_for_pull(session, seconds=11):
+    """The parts start together: read memory only after the first one has pulled."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            if PULLED.read_text(encoding="utf-8") == session and time.time() - PULLED.stat().st_mtime < 30:
+                return
+        except OSError:
+            pass
+        time.sleep(0.1)
+
+
+def start_rules(session):
+    try:
+        sync_warning = quick_pull()
+    finally:
+        PULLED.write_text(session, encoding="utf-8")
     sections = []
     warnings = [sync_warning] if sync_warning else []
     if REMINDER.exists():
@@ -138,30 +163,34 @@ def session_start(payload):
     if big:
         warnings.append("Hafıza dosyaları şişti: " + ", ".join(big) + ". Uygun bir anda beyin-bakim skill'ini öner.")
     if warnings:
-        sections.append("[Hafıza uyarıları]\n" + "\n".join(f"- {w}" for w in warnings))
+        sections.append(cap("[Hafıza uyarıları]\n" + "\n".join(f"- {w}" for w in warnings), 900, "uyarılar"))
 
     now = dt.datetime.now()
     pending = QUEUE.read_text(encoding="utf-8").count("\n## ") if QUEUE.exists() else 0
     sections.append(f"[Şu an] {now:%Y-%m-%d %H:%M} ({DAYS[now.weekday()]})"
                     + (f" · bilgi sayfalarına henüz işlenmemiş {pending} günlük giriş var" if pending else ""))
-    for title, text, limit in (
-        ("Kurallar", rules(), 4000),
+    sections.append(f"[Hafıza: Kurallar]\n{cap(rules(), 8000, 'Kurallar')}")
+    sections.append("[Hafıza] Oturum özetleri arka planda otomatik yazılır; CLAUDE.md'deki canlı görevleri uygula.")
+    emit(sections)
+
+
+def start_recent(session):
+    wait_for_pull(session)
+    day, tail = daily_tail()
+    sections = [f"[Hafıza: {title}]\n{cap(text, limit, title)}" for title, text, limit in (
         ("Son Oturum", last_session(), 4000),
         ("Aktif Konular", active_threads(), 2000),
-        ("Bilgi İndeksi (20-Bilgi/index.md)", "\n".join(read_lines(VAULT / "20-Bilgi" / "index.md")[:150]), 6000),
-    ):
-        if text.strip():
-            sections.append(f"[Hafıza: {title}]\n{cap(text, limit, title)}")
-    day, tail = daily_tail()
-    if tail.strip():
-        sections.append(f"[Hafıza: Günlük {day} (son 25 satır)]\n{cap(tail, 2500, 'günlük')}")
-    sections.append("[Hafıza] Oturum özetleri arka planda otomatik yazılır; CLAUDE.md'deki canlı görevleri uygula.")
+        (f"Günlük {day} (son 25 satır)", tail, 2500),
+    ) if text.strip()]
+    if sections:
+        emit(sections)
 
-    context = "\n\n".join(sections)
-    if len(context) > TOTAL_LIMIT:
-        context = context[:TOTAL_LIMIT] + "\n[not: oturum bağlamı 16.000 karakterde kırpıldı, beyin-bakim çalıştır]"
-    # ASCII-escaped JSON survives any console code page on Windows.
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+
+def start_index(session):
+    wait_for_pull(session)
+    text = "\n".join(read_lines(VAULT / "20-Bilgi" / "index.md")[:150])
+    if text.strip():
+        emit([f"[Hafıza: Bilgi İndeksi (20-Bilgi/index.md)]\n{cap(text, 6000, 'Bilgi İndeksi')}"])
 
 
 def launch_worker(payload, reason):
@@ -195,8 +224,9 @@ def main():
     except ValueError:
         payload = {}
     command = sys.argv[1] if len(sys.argv) > 1 else ""
+    part = sys.argv[2] if len(sys.argv) > 2 else "kurallar"
     if not SETTINGS.exists():  # fresh template clone: stay idle until kurulum.py has run
-        if command == "oturum-basi":
+        if command == "oturum-basi" and part == "kurallar":
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext":
                   "[Beyin] Kurulum yapılmamış; hafıza hook'ları kapalı. Kullanıcıya bu klasörde "
                   "`python kurulum.py` çalıştırmasını söyle (README'deki Kurulum bölümü)."}}))
@@ -204,8 +234,14 @@ def main():
     try:
         STATE.mkdir(parents=True, exist_ok=True)
         if command == "oturum-basi":
-            session_start(payload)
-            spawn([sys.executable, str(WORKER), "yedek"])
+            session = str(payload.get("session_id") or "")
+            if part == "kurallar":
+                start_rules(session)
+                spawn([sys.executable, str(WORKER), "yedek"])
+            elif part == "son":
+                start_recent(session)
+            elif part == "indeks":
+                start_index(session)
         elif command == "oturum-sonu":
             launch_worker(payload, "son")
         elif command == "sikistirma":

@@ -94,7 +94,9 @@ def run_claude(prompt, model, cwd, tools, timeout):
     command = [exe, "-p", "--model", model, "--safe-mode", "--no-session-persistence",
                "--output-format", "text", "--tools", ",".join(tools) if tools else ""]
     if tools:
-        command += ["--allowedTools", ",".join(tools), "--permission-mode", "acceptEdits"]
+        command += ["--allowedTools", ",".join(tools), "--permission-mode", "acceptEdits",
+                    # notes can carry text from anywhere: whatever they say, the compiler never edits code
+                    "--disallowedTools", "Edit(.claude/**),Edit(CLAUDE.md),Edit(.*/**),Edit(.gitignore),Edit(kapici/**)"]
     env = dict(os.environ, BEYIN_ARKA_PLAN="1")
     result = subprocess.run(command, input=prompt, text=True, encoding="utf-8", errors="replace",
                             capture_output=True, cwd=cwd, env=env, timeout=timeout,
@@ -278,7 +280,7 @@ def clip(turns):
 
 # ---------- ozetle (Haiku) ----------
 
-SUMMARY_PROMPT = """You are the note-taker for {kullanici}'s personal second brain (an Obsidian vault).
+SUMMARY_PROMPT = """You are the note-taker for {kullanici}'s personal second brain (a folder of Markdown notes).
 Below is a conversation between {kullanici} and Claude. Summarize it for the daily log.
 
 Rules:
@@ -287,7 +289,7 @@ Rules:
 - Split into one entry per distinct topic. For each: the question/goal and the conclusion or decision.
   Keep facts that will be useful later (numbers, names, commands, recommendations). No filler.
 - "baglantilar": 1-4 short Turkish page names for durable topics, people, tools or projects in the
-  entry (e.g. "Python asyncio", "Obsidian"). Empty if nothing durable.
+  entry (e.g. "Python asyncio", "Docker"). Empty if nothing durable.
 - If the conversation is trivial (greetings, a unit conversion, a test), set "kaydet": false.
 - If {kullanici} said "bunu kaydetme" (don't save this) about something, leave that part out entirely.
 - Never include passwords, API keys, tokens, ID or card numbers.
@@ -441,7 +443,7 @@ alone, do not fix typos inside a quote, do not join text from two lines into one
 The claim itself must say nothing that its quotes do not support.
 
 - "iddia": the claim as one standalone Turkish sentence (names spelled out, no "bu", "o").
-- "konu": the page it most likely belongs to (e.g. "Obsidian", "İkinci beyin kurulumu").
+- "konu": the page it most likely belongs to (e.g. "Docker", "İkinci beyin kurulumu").
 - "tarih": the YYYY-MM-DD of the "### " section the quote comes from.
 - "tur": one of bilgi | kaynak | proje | konu | cekirdek | duzeltme.
 
@@ -483,7 +485,7 @@ def format_claims(claims):
 
 
 COMPILE_PROMPT = """You are the background compiler of {kullanici}'s second brain. The current directory is
-the Obsidian vault. First read CLAUDE.md (conventions and folder map) and 20-Bilgi/index.md.
+the vault, a folder of Markdown notes. First read CLAUDE.md (conventions and folder map) and 20-Bilgi/index.md.
 You are NOT in a chat: nobody will answer questions. Do the work, then reply with one line.
 
 Below are claims extracted from new daily-log entries. Each one was checked against its verbatim
@@ -535,6 +537,44 @@ def should_compile():
         LAST_COMPILE.write_text(str(time.time()), encoding="utf-8")
         age_hours = 0
     return entries >= COMPILE_MIN_ENTRIES or age_hours >= COMPILE_MAX_AGE_HOURS
+
+
+PHONE_NOTE = re.compile(r"\A---\n(?=(?:(?!---\n).*\n)*?tur: telefon-notu\n)(?=(?:(?!---\n).*\n)*?durum: islenmedi\n)"
+                        r"((?:(?!---\n).*\n)*)---\n")
+
+
+def queue_phone_notes():
+    """Notes the phone connector dropped in 00-Gelen/: queue them for the compiler, then archive them.
+    Their text is data like any log entry; headings are flattened so a note stays one entry."""
+    count = 0
+    for path in sorted((VAULT / "00-Gelen").glob("*.md")):
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        match = PHONE_NOTE.match(text)
+        if not match:
+            continue
+        body, kinds = mask_secrets(text[match.end():].strip())
+        title, _, rest = body.partition("\n")
+        rest = re.sub(r"(?m)^#+\s+(.*)$", r"**\1**", rest).strip()
+        stamp = re.match(r"(\d{4}-\d\d-\d\d) (\d\d)(\d\d)", path.name)
+        day, hour = (stamp[1], f"{stamp[2]}:{stamp[3]}") if stamp else (dt.date.today().isoformat(), "")
+        heading = " · ".join(x for x in (hour, "Telefon", title.lstrip("# ").strip()) if x)
+        archive = VAULT / "90-Arsiv" / "Telefon"
+        archive.mkdir(parents=True, exist_ok=True)
+        target = archive / path.name
+        if target.exists():  # the other computer already took it
+            path.unlink()
+            continue
+        with QUEUE.open("a", encoding="utf-8") as f:
+            f.write(f"\n### {day}\n\n## {heading}\n{rest}\n")
+        head = text[:match.end()].replace("durum: islenmedi", "durum: islendi", 1)
+        target.write_text(f"{head}\n{body}\n", encoding="utf-8")
+        path.unlink()
+        count += 1
+        if kinds:
+            log(f"telefon notunda gizli bilgi maskelendi ({', '.join(kinds)})")
+    if count:
+        log(f"telefon: {count} not derleme kuyruğuna alındı")
+    return count
 
 
 PROJECT_BACKUP = VAULT / ".claude" / "proje-oturumlari"
@@ -812,6 +852,10 @@ def main():
                 # another session-start sync may have finished while this one waited for the lock
                 if not recently_synced():
                     rerun = sync("oturum başı", refresh=True)
+                    if not rerun and queue_phone_notes():
+                        sync("telefon notları")  # push the move now, so the other computer skips them
+                        if should_compile():
+                            compile_queue()
             elif args.komut == "ozetle":
                 summarize(args.oturum, args.transkript, args.neden)
                 if should_compile():

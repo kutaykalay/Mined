@@ -9,11 +9,7 @@
 .claude/durum/
 *.log
 
-# Obsidian per-device noise
-.obsidian/workspace*
-.obsidian/cache
-.obsidian/graph.json
-.obsidian/plugins/*/data.json
+# Trash
 .trash/
 
 # Python

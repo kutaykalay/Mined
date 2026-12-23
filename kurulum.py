@@ -126,7 +126,7 @@ def add_bridge():
     block = f"""
 {BRIDGE_MARK}
 
-İkinci beynim `{vault}` klasöründeki Obsidian vault'u. O klasörde çalışıyorsan bu bölümü yok say;
+İkinci beynim `{vault}` klasöründeki Markdown notları. O klasörde çalışıyorsan bu bölümü yok say;
 oranın kendi CLAUDE.md'si geçerli.
 
 - **Gerektiğinde oku.** Kişisel bağlam (kim olduğum, tercihlerim, hedeflerim) lazımsa
@@ -183,8 +183,7 @@ def main():
         add_global_hooks(launcher)
         add_bridge()
 
-    print(f"\nHazır. Bu klasörde `claude` yaz ve konuşmaya başla.\n"
-          f"Obsidian'da bu klasörü vault olarak açıp notları okuyabilirsin.")
+    print(f"\nHazır. Bu klasörde `claude` yaz ve konuşmaya başla.")
 
 
 if __name__ == "__main__":

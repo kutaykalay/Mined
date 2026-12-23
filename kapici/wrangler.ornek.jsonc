@@ -1,0 +1,27 @@
+{
+  // Bu dosyayı wrangler.jsonc adıyla kopyala ve doldur. Şifreler buraya yazılmaz.
+  "name": "hafiza-kapicisi",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  // `npx wrangler kv namespace create OAUTH_KV` komutunun verdiği id (yalnızca giriş bilgisi tutar, not tutmaz)
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "vars": {
+    "OWNER_ID": "0", // içeri girebilecek tek GitHub hesabı: https://api.github.com/users/<kullanıcı-adın> içindeki "id"
+    "OWNER_LOGIN": "kullanici-adin",
+    "USER_NAME": "Adın",
+    "TIME_ZONE": "Europe/Istanbul",
+    "GITHUB_CLIENT_ID": "",
+    // Birden fazla hafıza repon varsa buraya ikinci bir alan ekleyebilirsin.
+    "AREAS": {
+      "kisisel": {
+        "repo": "private-notlarin",
+        "aciklama": "kişisel hafıza: projeler, kararlar, tercihler",
+        "gelen": "00-Gelen",
+        "klasorler": ["00-Gelen", "10-Projeler", "20-Bilgi", "30-Kaynaklar", "50-Gunler", "80-Hafiza", "90-Arsiv"]
+      }
+    }
+  }
+}

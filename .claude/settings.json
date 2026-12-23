@@ -1,7 +1,9 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "py -3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/beyin.py\" oturum-basi", "timeout": 15 } ] }
+      { "hooks": [ { "type": "command", "command": "py -3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/beyin.py\" oturum-basi kurallar", "timeout": 15 } ] },
+      { "hooks": [ { "type": "command", "command": "py -3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/beyin.py\" oturum-basi son", "timeout": 15 } ] },
+      { "hooks": [ { "type": "command", "command": "py -3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/beyin.py\" oturum-basi indeks", "timeout": 15 } ] }
     ],
     "PreCompact": [
       { "hooks": [ { "type": "command", "command": "py -3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/beyin.py\" sikistirma", "timeout": 15 } ] }

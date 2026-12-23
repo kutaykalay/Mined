@@ -4,9 +4,9 @@
 
 # Mined
 
-Ajan tabanlı yapay zekâ ekosistemi için hafıza sistemi. [Claude Code](https://claude.com/claude-code) ile çalışır, Türkçedir. Klasör aynı zamanda bir [Obsidian](https://obsidian.md) vault'u.
+Ajan tabanlı yapay zekâ ekosistemi için hafıza sistemi. [Claude Code](https://claude.com/claude-code) ile çalışır, Türkçedir.
 
-> **In English:** Mined is a memory system for the agentic AI ecosystem, built on [Claude Code](https://claude.com/claude-code) for Turkish speakers. You chat; hooks summarize each session, a background compiler turns the summaries into wiki pages with verified citations, and the next session continues where you left off. Plain Markdown, no database, no server.
+> **In English:** Mined is a memory system for the agentic AI ecosystem, built on [Claude Code](https://claude.com/claude-code) for Turkish speakers. You chat; hooks summarize each session, a background compiler turns the summaries into wiki pages with verified citations, and the next session continues where you left off. Plain Markdown, no database. An optional small connector lets Claude on your phone read and add notes.
 
 Bu klasörde `claude` yazıp sohbet edersin. Not tutmayı sistem yapar: oturum sonunda konuşma özetlenir, birkaç oturumda bir bilgi sayfalarına işlenir, sonraki oturumda Claude kaldığın yeri bilir. Her şey düz Markdown. Kendi Claude aboneliğini kullanır, ek ücret yok.
 
@@ -14,7 +14,7 @@ Bu klasörde `claude` yazıp sohbet edersin. Not tutmayı sistem yapar: oturum s
 
 ## Kurulum
 
-**Gereksinimler:** [Claude Code](https://claude.com/claude-code) (giriş yapılmış), Python 3.9+, git. Obsidian isteğe bağlı.
+**Gereksinimler:** [Claude Code](https://claude.com/claude-code) (giriş yapılmış), Python 3.9+, git.
 
 1. Klonla ve kurulumu çalıştır:
 
@@ -100,9 +100,10 @@ Oturum başında hafıza okunur. Oturum sonunda Haiku özet yazar. Birkaç oturu
 | **Haiku** (`ozetle`) | Her oturum sonunda | `50-Gunler/`, `80-Hafiza/Son-Oturum.md` |
 | **Sonnet** (`derle`) | 3 giriş birikince veya 20 saatte bir | `20-Bilgi/`, `30-Kaynaklar/`, `10-Projeler/`, `80-Hafiza/`, index ve log |
 | **Yedek** | Her oturum açılışında | Not yazmaz; maskeler, commit'ler, push'lar |
+| **Telefondaki Claude** (isteğe bağlı) | "not al" deyince | `00-Gelen/`; bilgisayarda kendiliğinden işlenir |
 | **Sen** | İstediğinde | Her yere; elle yazdığın metni hiçbir model silmez |
 
-Arka plan modelleri `claude -p --safe-mode` ile çalışır; CLAUDE.md, hook veya skill yüklemez. Haiku'nun aracı yok, sadece JSON döndürür. Sonnet sadece dosya okuyup yazabilir, komut çalıştıramaz.
+Arka plan modelleri `claude -p --safe-mode` ile çalışır; CLAUDE.md, hook veya skill yüklemez. Haiku'nun aracı yok, sadece JSON döndürür. Sonnet sadece notları okuyup yazabilir; komut çalıştıramaz, motorun kodunu değiştiremez.
 
 **Alıntı doğrulaması.** İlk Sonnet günlüklerden iddiaları birebir alıntılarıyla çıkarır. Script her alıntıyı kaynağında arar, bulamadığını atar. İkinci Sonnet yalnızca doğrulanmış iddiaları görür. Böylece uydurma bilgi sayfalara giremez.
 
@@ -117,7 +118,7 @@ Arka plan modelleri `claude -p --safe-mode` ile çalışır; CLAUDE.md, hook vey
 | **Bilgi** | Bu konuda ne biliyoruz? | `20-Bilgi/`, `30-Kaynaklar/`, `10-Projeler/` |
 | **Katalog** | Hangi sayfa var? | `20-Bilgi/index.md`, `20-Bilgi/log.md` |
 
-Oturum başında yalnızca özetler yüklenir (en fazla 16.000 karakter). Gerisini Claude gerektiğinde açar.
+Oturum başında yalnızca özetler yüklenir (üç parça, her biri en fazla 9.500 karakter). Gerisini Claude gerektiğinde açar.
 
 ---
 
@@ -132,7 +133,8 @@ Oturum başında yalnızca özetler yüklenir (en fazla 16.000 karakter). Gerisi
 ├── 80-Hafiza/         Kurallar, Son-Oturum, Konular, Cekirdek
 ├── 90-Arsiv/          Bitenler
 ├── Sablonlar/         Şablonlar
-├── Pano.md            Obsidian ana sayfası
+├── Pano.md            Ana sayfa
+├── kapici/            Telefondan erişim (isteğe bağlı)
 ├── CLAUDE.md          Ana modelin talimatları
 ├── kurulum.py         Kurulum
 └── .claude/
@@ -186,6 +188,12 @@ Kurulumda global hook'ları seçersen:
   - **oturum sigortası:** projede `*save-session` komutu varsa ve kaydetmeden kapatırsan Haiku bir devir dosyası yazar.
 
 > Vault'u taşırsan `kurulum.py`'yi yeni yerde tekrar çalıştır ve `~/.claude/settings.json`'daki eski dört satırı sil.
+
+---
+
+## Telefondan erişim (isteğe bağlı)
+
+[`kapici/`](kapici/README.md), telefondaki Claude sohbetinin notlarını okumasını ve `00-Gelen/`'e yeni not bırakmasını sağlar. Kendi Cloudflare hesabında çalışır, yalnızca seni içeri alır, var olan notlara dokunamaz.
 
 ---
 
