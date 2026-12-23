@@ -27,6 +27,7 @@ WORKER = Path(__file__).resolve().parent / "arka_plan.py"
 SETTINGS = VAULT / ".claude" / "ayarlar.json"
 PULLED = STATE / "cekildi"  # session id, written once the first part has pulled
 PART_LIMIT = 9500  # Claude Code keeps at most 10,000 characters per hook output
+INDEX_LIMIT = 9000
 SIZE_WARNINGS = {"Son-Oturum.md": 4000, "Konular.md": 8000, "Kurallar.md": 8000}
 DAYS = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
 
@@ -93,6 +94,9 @@ def size_warnings():
             continue
         if size > limit:
             out.append(f"{name} {size} karakter (sınır {limit})")
+    index = len("\n".join(read_lines(VAULT / "20-Bilgi" / "index.md")))
+    if index > INDEX_LIMIT:
+        out.append(f"20-Bilgi/index.md {index} karakter (sınır {INDEX_LIMIT}, fazlası yüklenmiyor)")
     return out
 
 
@@ -190,7 +194,7 @@ def start_index(session):
     wait_for_pull(session)
     text = "\n".join(read_lines(VAULT / "20-Bilgi" / "index.md")[:150])
     if text.strip():
-        emit([f"[Hafıza: Bilgi İndeksi (20-Bilgi/index.md)]\n{cap(text, 6000, 'Bilgi İndeksi')}"])
+        emit([f"[Hafıza: Bilgi İndeksi (20-Bilgi/index.md)]\n{cap(text, INDEX_LIMIT, 'Bilgi İndeksi')}"])
 
 
 def launch_worker(payload, reason):

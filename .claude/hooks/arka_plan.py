@@ -508,6 +508,8 @@ File the claims into the vault:
 3. Link related pages with [[wikilinks]]; every new page links to or from an existing one.
 4. 20-Bilgi/index.md is the catalog of EVERY page in 10-Projeler/, 20-Bilgi/ and 30-Kaynaklar/:
    add or update one row per page you touched (use the full link path when the name is ambiguous).
+   The summary says what the page is, in at most 100 characters. Rewrite it when needed; never append
+   history, dates or details to it, those belong on the page itself.
    Append one line per change to 20-Bilgi/log.md:
    `- YYYY-MM-DD HH:MM · oluşturuldu|güncellendi · [[sayfa]] · neden`.
 5. Update 80-Hafiza/Konular.md for multi-session matters (start / progress / close; edit in place).
