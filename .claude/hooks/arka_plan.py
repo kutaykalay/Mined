@@ -860,10 +860,14 @@ def main():
                             compile_queue()
             elif args.komut == "ozetle":
                 summarize(args.oturum, args.transkript, args.neden)
+                # push the summary now so the other computer sees it, and take in phone notes: a session
+                # can stay open all day, so waiting for the next session start is too late
+                sync("oturum sonu")
+                moved = queue_phone_notes()
                 if should_compile():
                     compile_queue()
-                else:  # push the summary now so the other computer sees it on its next session start
-                    sync("oturum sonu")
+                elif moved:
+                    sync("telefon notları")
             elif args.zorla or should_compile():
                 compile_queue()
         if rerun:

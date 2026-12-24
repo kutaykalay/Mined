@@ -44,7 +44,7 @@ async function login(redirect: string, { cookie = true } = {}) {
 }
 
 try {
-  for (let i = 0; i < 120 && !(await fetch(base + "/x").then(() => true, () => false)); i++) await new Promise((r) => setTimeout(r, 250));
+  for (let i = 0; !(await fetch(base + "/x", { signal: AbortSignal.timeout(2000) }).then(() => true, () => false)); i++) if (i > 100 || /Build failed|\[ERROR\]/.test(log)) throw new Error("the Worker did not start"); else await new Promise((r) => setTimeout(r, 250));
   const cb = "http://localhost:9999/cb";
 
   assert.equal((await fetch(base + "/mcp", { method: "POST", body: "{}" })).status, 401);
