@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { areaOf, buildNote, collect, fold, listPages, readPage, searchPages } from "../src/memory.ts";
+import { areaOf, buildNote, collect, fold, listPages, loadPages, readPage, searchPages } from "../src/memory.ts";
 
 const b = (text: string) => ({ text });
 const pages = collect("20-Bilgi", [
@@ -54,4 +54,40 @@ test("configuration cannot open hidden or parent folders", () => {
   assert.throws(() => areaOf({ AREAS }, undefined));
   assert.equal(areaOf({ AREAS }, "is").gelen, "00-Inbox");
   for (const f of [".claude", "..", "a/b", ".", "", 'x") { y']) assert.throws(() => areaOf({ AREAS: { a: area(f) } }, "a"), undefined, f);
+});
+
+// GitHub answers each request from a list; the last answer repeats
+async function load(answers: object[], area: string) {
+  const real = globalThis.fetch, log = console.error;
+  let calls = 0;
+  console.error = () => {};
+  globalThis.fetch = async (_url, init) => {
+    const answer = answers[Math.min(calls++, answers.length - 1)];
+    const folders = [...JSON.parse(String(init!.body)).query.matchAll(/HEAD:([^"]+)"/g)].map((m) => m[1]);
+    const repository = Object.fromEntries(folders.map((f, i) => [`f${i}`, { entries: [{ name: `${f}.md`, object: b("x") }] }]));
+    return Response.json("ok" in answer ? { data: { repository } } : "partial" in answer ? { data: { repository: { f0: null } }, errors: [{}] } : answer);
+  };
+  const AREAS = { [area]: { repo: "r", aciklama: "", gelen: "A", klasorler: ["A", "B"] } };
+  try {
+    const pages = await loadPages({ AREAS, OWNER_LOGIN: "o", GITHUB_TOKEN: "-" }, area, [0, 1, 1]);
+    return { calls, paths: pages.map((p) => p.path) };
+  } catch (error) {
+    return { calls, error: (error as Error).message };
+  } finally { globalThis.fetch = real; console.error = log; }
+}
+const broken = { errors: [{ message: "Something went wrong" }] };
+test("a passing GitHub error is retried folder by folder", async () => {
+  const all = ["A/A.md", "B/B.md"];
+  assert.deepEqual(await load([{ ok: 1 }], "t1"), { calls: 1, paths: all });
+  assert.deepEqual(await load([broken, { ok: 1 }], "t2"), { calls: 3, paths: all });
+  assert.deepEqual(await load([broken, broken, broken, { ok: 1 }], "t3"), { calls: 5, paths: all });
+  assert.deepEqual((await load([{ partial: 1 }, { ok: 1 }], "t4")).paths, all);
+});
+test("lasting errors stop: busy after the retries, no access at once", async () => {
+  const busy = await load([broken], "t5");
+  assert.ok(busy.calls >= 6 && busy.calls <= 7); // the parallel folder may still be on its last try
+  assert.match(busy.error!, /cevap veremedi/);
+  const denied = await load([{ data: { repository: null }, errors: [{ type: "NOT_FOUND" }] }], "t6");
+  assert.equal(denied.calls, 1);
+  assert.match(denied.error!, /izni olmayabilir/);
 });

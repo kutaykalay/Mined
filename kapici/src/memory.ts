@@ -72,24 +72,43 @@ export function collect(folder: string, entries: Entry[], out: Page[] = []): Pag
 const cache = new Map<Area, { at: number; pages: Page[] }>();
 const CACHE_MS = 60_000;
 
-/** One GraphQL request returns every note of an area, so a search costs a single subrequest. */
-export async function loadPages(env: GitHubEnv, area: Area): Promise<Page[]> {
-  const { repo: name, klasorler } = areaOf(env, area);
-  const hit = cache.get(area);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.pages;
+const NO_ACCESS = "GitHub'dan notlar okunamadı. Anahtarın süresi dolmuş veya bu repoya izni olmayabilir.";
+const BUSY = "GitHub şu an cevap veremedi, birkaç kez denendi. Bir dakika sonra tekrar dene.";
+type Folders = Record<string, { entries?: Entry[] } | null>;
+
+/** Reads folders in one GraphQL request. null: a passing GitHub error, worth another try. */
+async function fetchFolders(env: GitHubEnv, name: string, folders: string[]): Promise<Page[] | null> {
   const blob = "... on Blob { text }";
   const tree = (inner: string) => `... on Tree { entries { name object { ${blob} ${inner} } } }`;
-  const fields = klasorler
-    .map((f, i) => `f${i}: object(expression: "HEAD:${f}") { ${tree(tree(""))} }`).join("\n");
+  const fields = folders.map((f, i) => `f${i}: object(expression: "HEAD:${f}") { ${tree(tree(""))} }`).join("\n");
   const res = await github(env, "/graphql", "POST", {
     query: `query($o: String!, $r: String!) { repository(owner: $o, name: $r) { ${fields} } }`,
     variables: { o: env.OWNER_LOGIN, r: name },
-  });
-  const json = (await res.json().catch(() => null)) as
-    { data?: { repository?: Record<string, { entries?: Entry[] } | null> | null } } | null;
+  }).catch(() => null);
+  const json = (await res?.json().catch(() => null)) as
+    { data?: { repository?: Folders | null } | null; errors?: { type?: string; message?: string }[] } | null | undefined;
   const repo = json?.data?.repository;
-  if (!res.ok || !repo) throw new UserError(`GitHub'dan notlar okunamadı (${res.status}). Anahtarın süresi dolmuş veya bu repoya izni olmayabilir.`);
-  const pages = klasorler.flatMap((f, i) => collect(f, repo[`f${i}`]?.entries ?? []));
+  // with errors present some folders may be silently missing, so a partial answer counts as a failure
+  if (res?.ok && repo && !json?.errors?.length) return folders.flatMap((f, i) => collect(f, repo[`f${i}`]?.entries ?? []));
+  const types = json?.errors?.map((e) => e.type ?? "") ?? [];
+  console.error("github read failed", res?.status, types, json?.errors?.[0]?.message?.slice(0, 200));
+  if (res?.status === 401 || types.some((t) => t === "NOT_FOUND" || t === "FORBIDDEN")) throw new UserError(NO_ACCESS);
+  return null;
+}
+
+/** Usually one request returns every note. GitHub sometimes fails on it, so then ask folder by folder, with retries. */
+export async function loadPages(env: GitHubEnv, area: Area, waits = [0, 400, 1200]): Promise<Page[]> {
+  const { repo, klasorler } = areaOf(env, area);
+  const hit = cache.get(area);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.pages;
+  const pages = await fetchFolders(env, repo, klasorler) ?? (await Promise.all(klasorler.map(async (folder) => {
+    for (const wait of waits) {
+      if (wait) await new Promise((done) => setTimeout(done, wait));
+      const found = await fetchFolders(env, repo, [folder]);
+      if (found) return found;
+    }
+    throw new UserError(BUSY);
+  }))).flat();
   cache.set(area, { at: Date.now(), pages });
   return pages;
 }
